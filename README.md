@@ -36,7 +36,7 @@ judge reads.
 
 ```bash
 git clone https://github.com/anjali-2201/polygon-migration-assignment.git
-cd plygon-migration-assignment      # repository root = the folder that contains manage.py
+cd polygon-migration-assignment      # repository root = the folder that contains manage.py
 
 python -m venv venv
 # Windows (PowerShell):  venv\Scripts\Activate.ps1
