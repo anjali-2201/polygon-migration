@@ -1,0 +1,64 @@
+# PostgreSQL + Redis for local development.
+#
+#   docker compose up -d        start both (first run downloads the images)
+#   docker compose ps           both should show "healthy"
+#   docker compose down         stop (data is kept in the named volumes)
+#   docker compose down -v      stop AND delete all data
+#
+# Values come from the .env file next to this file -- the same one Django reads --
+# so the database name/user/password and ports always match the app settings.
+# The Django app itself runs on your machine (python manage.py runserver) and
+# connects to these containers through the published ports on 127.0.0.1.
+# PostgreSQL is published on 5433 (not 5432) so it never clashes with a
+# PostgreSQL installed directly on Windows, which usually owns 5432.
+
+name: polygon-migration
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: polygon-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-polygon_migration}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: polygon-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # Enable a password only when REDIS_PASSWORD is set in .env.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --appendonly yes
+        fi
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli $${REDIS_PASSWORD:+-a \"$$REDIS_PASSWORD\"} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:

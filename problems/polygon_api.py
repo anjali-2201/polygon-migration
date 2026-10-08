@@ -16,6 +16,7 @@ import io
 import logging
 import os
 import random
+import re
 import shutil
 import stat
 import string
@@ -78,6 +79,7 @@ class PolygonAPI:
             )
         self.timeout = timeout or getattr(settings, "POLYGON_API_TIMEOUT", 60)
         self.session = session or requests.Session()
+        self.last_checker_note = None
 
     def __repr__(self):  # never leak credentials through repr()/logging
         return "<PolygonAPI>"
@@ -264,11 +266,31 @@ class PolygonAPI:
                 continue
         return None
 
+    def fetch_checker_headers(self, problem_id, source_code, work_dir):
+        """
+        Download the local headers a checker includes with quotes
+        (e.g. ``#include "testlib.h"``) from the problem's resource files on
+        Polygon into ``work_dir`` so g++ can find them. Returns missing names.
+        """
+        missing = []
+        for name in sorted(set(re.findall(r'#\s*include\s*"([^"]+)"', source_code or ""))):
+            safe = os.path.basename(name)
+            try:
+                content = self._make_plain_request("problem.viewFile", {"problemId": problem_id, "type": "resource", "name": safe})
+            except PolygonAPIError:
+                missing.append(safe)
+                continue
+            with open(os.path.join(work_dir, safe), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
+        return missing
+
     def compile_custom_checker(self, source_code, work_dir):
-        """Compile a testlib checker with g++. Returns binary path or None."""
+        """Compile a testlib checker with g++. Returns binary path or None (reason in self.last_checker_note)."""
+        self.last_checker_note = None
         gpp = shutil.which("g++")
         if not gpp:
-            logger.warning("g++ not found; custom checker will be uploaded as source")
+            self.last_checker_note = "g++ is not installed, so the checker was uploaded as source code"
+            logger.info("g++ not found; custom checker will be uploaded as source")
             return None
         os.makedirs(work_dir, exist_ok=True)
         src = os.path.join(work_dir, "custom_checker.cpp")
@@ -276,12 +298,14 @@ class PolygonAPI:
         with open(src, "w", encoding="utf-8") as fh:
             fh.write(source_code)
         try:
-            proc = subprocess.run([gpp, "-std=gnu++17", "-O2", "-o", binary, src],
+            proc = subprocess.run([gpp, "-std=gnu++17", "-O2", "-I", work_dir, "-o", binary, src],
                                   capture_output=True, text=True, cwd=work_dir, timeout=60)
         except (subprocess.TimeoutExpired, OSError) as exc:
+            self.last_checker_note = f"checker compilation failed ({type(exc).__name__}); uploaded as source code"
             logger.warning("Checker compilation failed: %s", exc)
             return None
         if proc.returncode != 0:
+            self.last_checker_note = "checker did not compile (see logs/project.log); uploaded as source code"
             logger.warning("Checker compilation failed: %s", proc.stderr[-2000:])
             return None
         os.chmod(binary, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP)
@@ -301,6 +325,10 @@ class PolygonAPI:
             tmp = tempfile.mkdtemp()
             work_dir = tmp
         try:
+            os.makedirs(work_dir, exist_ok=True)
+            missing = self.fetch_checker_headers(problem_id, source, work_dir)
+            if missing:
+                logger.warning("Checker headers not found on Polygon: %s", ", ".join(missing))
             binary = self.compile_custom_checker(source, work_dir)
             if binary:
                 with open(binary, "rb") as fh:

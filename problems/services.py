@@ -385,12 +385,15 @@ def upload_test_cases_to_storage(problem: Problem, bundle: dict, storage: TestCa
 
     if bundle.get("custom_checker"):
         try:
-            artifact = (api or PolygonAPI()).build_custom_checker_artifact(bundle["polygon_id"], bundle["custom_checker"])
+            checker_api = api or PolygonAPI()
+            artifact = checker_api.build_custom_checker_artifact(bundle["polygon_id"], bundle["custom_checker"])
             if artifact:
                 name, data = artifact
                 path = f"{problem_prefix(problem.pk)}{name}"
                 storage.upload(path, data)
                 report.checker_file = path
+                if checker_api.last_checker_note:
+                    report.checker_warning = f"Custom checker: {checker_api.last_checker_note} ({path})."
             else:
                 report.checker_warning = "Custom checker source could not be fetched from Polygon."
         except (StorageError, PolygonAPIError) as exc:

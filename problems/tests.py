@@ -460,3 +460,59 @@ class ViewTests(NoRedisMixin, TestCase):
             r = self.client.get("/health/")
         self.assertNotContains(r, "super-secret", status_code=r.status_code)
         self.assertTrue(r.json()["components"]["database"]["ok"])
+
+
+# ---------------------------------------------------------- custom checker
+
+class CustomCheckerSession(FakePolygonSession):
+    """Problem whose checker is a custom testlib checker stored on Polygon."""
+
+    CHECKER = '#include "testlib.h"\nint main(int argc, char* argv[]) { return testlib_ok(); }\n'
+    TESTLIB = "inline int testlib_ok() { return 0; }\n"
+
+    def __init__(self, with_testlib=True, **kw):
+        super().__init__(**kw)
+        self.with_testlib = with_testlib
+
+    def post(self, url, data=None, timeout=None):
+        method = url.rsplit("/", 1)[-1]
+        if method == "problem.checker":
+            self.calls.append(method)
+            return self.ok("check.cpp")
+        if method == "problem.viewFile":
+            self.calls.append(method)
+            if data["type"] == "source" and data["name"] == "check.cpp":
+                return FakeResponse(self.CHECKER)
+            if data["type"] == "resource" and data["name"] == "testlib.h" and self.with_testlib:
+                return FakeResponse(self.TESTLIB)
+            return self.failed("name: file not found")
+        return super().post(url, data, timeout)
+
+
+class CustomCheckerTests(NoRedisMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def run_upload(self, **kw):
+        api = PolygonAPI(api_key="k", api_secret="s", session=CustomCheckerSession(**kw))
+        bundle = services.fetch_problem("1001", force_refresh=True, api=api).bundle
+        self.assertEqual((bundle["checker_type"], bundle["custom_checker"]), ("custom", "check.cpp"))
+        problem, _ = services.migrate_problem_to_db(bundle, "easy", ["a", "b"])
+        return problem, services.upload_test_cases_to_storage(problem, bundle, LocalStorage(self.root), api=api)
+
+    def test_testlib_is_downloaded_and_checker_compiles(self):
+        if not shutil.which("g++"):
+            self.skipTest("g++ not installed")
+        problem, report = self.run_upload()
+        self.assertTrue(report.ok)
+        self.assertTrue(report.checker_file.startswith(f"test_cases/{problem.pk}/custom_checker"))
+        self.assertFalse(report.checker_file.endswith(".cpp"))
+        self.assertIsNone(report.checker_warning)
+
+    def test_falls_back_to_source_with_clear_note(self):
+        problem, report = self.run_upload(with_testlib=False)
+        self.assertTrue(report.ok)  # tests themselves uploaded fine
+        self.assertEqual(report.checker_file, f"test_cases/{problem.pk}/custom_checker.cpp")
+        self.assertIn("uploaded as source", report.checker_warning)

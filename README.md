@@ -28,10 +28,8 @@ judge reads.
 | Tool | Version | Notes |
 |------|---------|-------|
 | Python | 3.10 – 3.13 | `python --version` |
-| PostgreSQL | 13+ | Local install or Docker |
-| Redis | 6+ | Optional but recommended (Docker, Memurai on Windows, or WSL) |
+| Docker Desktop | any recent | Runs PostgreSQL 16 and Redis 7 for you (`docker-compose.yml`). On Windows, enable the WSL 2 backend. |
 | Git | any | |
-| Docker | optional | The easiest way to run PostgreSQL and Redis |
 | g++ | optional | Only to compile *custom* checkers |
 
 Node.js is **not** needed: the UI is server-rendered by Django.
@@ -51,21 +49,39 @@ pip install -r requirements.txt
 pip install -r requirements-dev.txt   # optional: needed for the S3 test
 ```
 
-## 3. Start PostgreSQL and Redis
+## 3. Start PostgreSQL and Redis (Docker)
 
-With Docker:
+PostgreSQL and Redis run in Docker containers defined in `docker-compose.yml`.
+The Django app runs on your machine and connects to them on `localhost`.
+Compose reads the **same `.env`** as Django, so create `.env` first (section 4),
+then start Docker Desktop and run:
 
 ```bash
-docker run --name polygon-postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=polygon_migration -p 5432:5432 -d postgres:16
-docker run --name polygon-redis -p 6379:6379 -d redis:7
+docker compose up -d      # first run downloads postgres:16-alpine and redis:7-alpine
+docker compose ps         # wait until both show "(healthy)"
 ```
 
-Without Docker, create the database yourself:
+| Container | Image | Port on your machine | Data |
+|-----------|-------|----------------------|------|
+| `polygon-postgres` | postgres:16-alpine | `DB_PORT` (default **5433**, so it can't clash with a PostgreSQL installed on Windows) | volume `polygon-migration_postgres_data` |
+| `polygon-redis` | redis:7-alpine | `REDIS_PORT` (default 6379) | volume `polygon-migration_redis_data` |
 
-```sql
--- psql -U postgres
-CREATE DATABASE polygon_migration;
+On first start, the database `DB_NAME`, user `DB_USER` and password
+`DB_PASSWORD` are created automatically, so there's no manual `CREATE DATABASE`.
+
+Useful commands:
+
+```bash
+docker compose stop                     # stop (data kept)
+docker compose start                    # start again
+docker compose logs -f postgres         # see logs
+docker compose exec postgres psql -U postgres -d polygon_migration    # SQL shell (inside the container)
+docker compose exec postgres psql -U postgres -d polygon_migration -c "SELECT id, polygon_id, title FROM problems_problem;"
+docker compose exec redis redis-cli KEYS "polygon_migration:*"         # cached problems
+docker compose down -v                  # stop AND delete all data (fresh start)
 ```
+
+The containers restart automatically with Docker Desktop (`restart: unless-stopped`).
 
 ## 4. Environment setup
 
@@ -77,8 +93,8 @@ Open `.env` and fill in the values marked **[YOU]**:
 
 | Variable | What to put | Where to get it |
 |----------|-------------|-----------------|
-| `SECRET_KEY` | any long random string | `python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"` |
-| `DB_PASSWORD` (and `DB_USER`/`DB_NAME` if different) | your PostgreSQL credentials | your local Postgres setup |
+| `SECRET_KEY` | any long random string | `python -c "import secrets; print(secrets.token_urlsafe(50))"` |
+| `DB_PASSWORD` (optional) | any password; the Docker container is created with it | your choice (the default `postgres` is fine locally) |
 | `POLYGON_API_KEY`, `POLYGON_API_SECRET` | your Polygon API key pair | Polygon → Settings → API Keys → Create |
 | `STORAGE_PROVIDER` | `azure` (or `s3` / `r2` / `minio`) | your choice |
 | `AZURE_STORAGE_CONNECTION_STRING`, `AZURE_CONTAINER_NAME` | for Azure | Azure Portal → Storage account → Access keys |
@@ -87,6 +103,8 @@ Open `.env` and fill in the values marked **[YOU]**:
 Everything else has working defaults. `.env` is in `.gitignore`; never commit it.
 
 ## 5. Database setup
+
+With the containers healthy (`docker compose ps`):
 
 ```bash
 python manage.py migrate
@@ -211,9 +229,13 @@ test_cases/
 
 | Symptom | Fix |
 |---------|-----|
-| `could not connect to server` / `password authentication failed` on `migrate` | PostgreSQL is not running, or `DB_*` in `.env` is wrong. Check with `psql -h localhost -U postgres -d polygon_migration`. |
-| `database "polygon_migration" does not exist` | `CREATE DATABASE polygon_migration;` |
-| Status bar: **Redis ✗** | Start Redis (`docker start polygon-redis`). Without it the app works, but every step re-downloads from Polygon. |
+| `connection refused` on `migrate` | Docker Desktop isn't running or the containers are down: `docker compose up -d`, then `docker compose ps` should show *healthy*. |
+| `password authentication failed for user "postgres"` | Either (a) a PostgreSQL installed directly on Windows answers on `localhost:5432` instead of the container: use `DB_HOST=127.0.0.1` and `DB_PORT=5433` in `.env` (the defaults); or (b) the Docker volume was created with an older `DB_PASSWORD`. Fix both: `docker compose down -v`, then `docker compose up -d`, then `python manage.py migrate`. |
+| `database ... does not exist` | You changed `DB_*` in `.env` after the container was first created (Postgres only applies them on first start). Run `docker compose down -v`, then `docker compose up -d` (this deletes the DB data). |
+| `Bind for 0.0.0.0:5432 failed: port is already allocated` | Another program already uses that port. Pick a free one, e.g. `DB_PORT=5434` in `.env` and run `docker compose up -d` again. Same for Redis with `REDIS_PORT=6380`. |
+| `docker: command not found` / `cannot connect to the Docker daemon` | Install or start Docker Desktop and wait until it says "Engine running". |
+| Compose warns `The "xyz" variable is not set` | A value in `.env` contains `$`. Generate `SECRET_KEY` with the `secrets.token_urlsafe` command, or wrap the value in single quotes. |
+| Status bar: **Redis ✗** | `docker compose up -d redis`. Without it the app works, but every step re-downloads from Polygon. |
 | **Polygon authentication failed** | Wrong or old `POLYGON_API_KEY`/`POLYGON_API_SECRET`, or no spaces/quotes around them in `.env`. Restart `runserver` after editing `.env`. Also check that your computer clock is correct (signatures include the time). |
 | **Problem not found on Polygon** | Wrong ID, or the API key's account has no access to the problem. |
 | Fetch says *No built package found* | Not an error. Build a package on Polygon for nicer statement formatting. |
@@ -234,6 +256,7 @@ never logged.
 ```text
 <repository root>/
 ├── manage.py
+├── docker-compose.yml       PostgreSQL + Redis containers
 ├── requirements.txt / requirements-dev.txt
 ├── .env.example
 ├── PolygonMigration/        settings.py, urls.py
