@@ -32,12 +32,10 @@ judge reads.
 | Git | any | |
 | g++ | optional | Only to compile *custom* checkers |
 
-Node.js is **not** needed: the UI is server-rendered by Django.
-
 ## 2. Installation
 
 ```bash
-git clone https://github.com/anjali-2201/plygon-migration-assignment.git
+git clone https://github.com/anjali-2201/polygon-migration-assignment.git
 cd plygon-migration-assignment      # repository root = the folder that contains manage.py
 
 python -m venv venv
