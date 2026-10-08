@@ -1,0 +1,37 @@
+# Secrets / local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Django
+logs/
+*.log
+staticfiles/
+media/
+db.sqlite3
+local_storage/
+
+# Custom checker build output
+custom_checker
+custom_checker.exe
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

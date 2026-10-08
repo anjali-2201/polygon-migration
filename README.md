@@ -39,8 +39,8 @@ Node.js is **not** needed: the UI is server-rendered by Django.
 ## 2. Installation
 
 ```bash
-git clone <your-repo-url>
-cd PolygonMigration                 # folder that contains manage.py
+git clone https://github.com/anjali-2201/plygon-migration-assignment.git
+cd plygon-migration-assignment      # repository root = the folder that contains manage.py
 
 python -m venv venv
 # Windows (PowerShell):  venv\Scripts\Activate.ps1
@@ -232,7 +232,7 @@ never logged.
 ## 12. Project structure
 
 ```text
-PolygonMigration/
+<repository root>/
 ├── manage.py
 ├── requirements.txt / requirements-dev.txt
 ├── .env.example
@@ -249,5 +249,3 @@ PolygonMigration/
 ├── users/                   email-login custom user model
 └── contents/                Topic model (unchanged)
 ```
-#   p l y g o n - m i g r a t i o n - a s s i g n m e n t  
- 

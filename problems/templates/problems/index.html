@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Polygon Migration Tool</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background: #f5f6f8; }
+        .step-card { margin-bottom: 1.25rem; }
+        .step-card > .card-header { display: flex; align-items: center; gap: .6rem; background: #fff; }
+        .step-num { display: inline-flex; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: #0d6efd; color: #fff;
+                    align-items: center; justify-content: center; font-weight: 600; font-size: .9rem; flex-shrink: 0; }
+        .step-num.done { background: #198754; }
+        .step-num.locked { background: #adb5bd; }
+        .step-hint { color: #6c757d; font-size: .9rem; margin-bottom: .75rem; }
+        pre.io { background: #f8f9fa; border: 1px solid #e3e6ea; border-radius: .375rem; padding: .6rem .75rem;
+                 font-size: .82rem; max-height: 260px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-all; }
+        .statement { line-height: 1.6; }
+        .statement img { max-width: 100%; }
+        .test-table code { white-space: pre-wrap; word-break: break-all; font-size: .8rem; color: #212529; }
+        .tag-chip { display: inline-flex; align-items: center; gap: .35rem; background: #0d6efd; color: #fff;
+                    border-radius: 1rem; padding: .2rem .65rem; margin: .15rem; font-size: .85rem; }
+        .tag-chip button { background: none; border: 0; color: #fff; padding: 0; line-height: 1; font-size: 1rem; }
+        .status-pill { font-size: .8rem; }
+        .loading-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
+                           align-items: center; justify-content: center; z-index: 2000; }
+        .loading-box { background: #fff; padding: 1.5rem 2rem; border-radius: .5rem; text-align: center; max-width: 420px; }
+        .file-list { max-height: 320px; overflow: auto; }
+    </style>
+</head>
+<body>
+<nav class="navbar navbar-dark bg-dark">
+    <div class="container">
+        <span class="navbar-brand">Polygon Migration Tool</span>
+        <div class="d-flex align-items-center gap-3">
+            <span class="navbar-text small">{{ user.email }}</span>
+            <form method="post" action="{% url 'logout' %}" class="m-0">{% csrf_token %}
+                <button class="btn btn-outline-light btn-sm" type="submit">Logout</button>
+            </form>
+        </div>
+    </div>
+</nav>
+
+<div class="loading-overlay" id="loadingOverlay" role="status" aria-live="polite">
+    <div class="loading-box">
+        <div class="spinner-border text-primary mb-3" aria-hidden="true"></div>
+        <p class="mb-0" id="loadingText">Working...</p>
+    </div>
+</div>
+
+<div class="container py-4">
+
+    <!-- System status -->
+    <div class="d-flex flex-wrap gap-2 mb-3" aria-label="System status">
+        {% for name, s in status.items %}
+            <span class="badge status-pill {% if s.ok %}text-bg-success{% else %}text-bg-danger{% endif %}" title="{{ s.detail }}">
+                {% if s.ok %}&#10003;{% else %}&#10007;{% endif %} {{ name|capfirst }}: {{ s.detail|truncatechars:70 }}
+            </span>
+        {% endfor %}
+    </div>
+
+    <!-- Alerts -->
+    {% for a in alerts %}
+        <div class="alert alert-{{ a.level }}" role="alert">
+            <strong>{{ a.title }}.</strong> {{ a.text }}
+            {% if a.items %}<ul class="mb-0 mt-2 small">{% for i in a.items %}<li>{{ i }}</li>{% endfor %}</ul>{% endif %}
+        </div>
+    {% endfor %}
+
+    <!-- STEP 1: Fetch -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num {% if bundle %}done{% endif %}">1</span><strong>Fetch a problem from Polygon</strong></div>
+        <div class="card-body">
+            <p class="step-hint">Enter the numeric problem ID from your Polygon problem list. The app downloads the statement,
+                reference solution and every test (input + expected output) through the Polygon API and caches them in Redis for 30 minutes.</p>
+            <form method="post" class="js-busy" data-busy="Fetching statement, solution and all tests from Polygon. This can take a minute...">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="fetch">
+                <div class="input-group">
+                    <input type="text" inputmode="numeric" pattern="[0-9]{1,10}" class="form-control" name="problem_id"
+                           placeholder="Polygon problem ID, e.g. 412345" required value="{{ problem_id|default:'' }}" aria-label="Polygon problem ID">
+                    <button class="btn btn-primary" type="submit">Fetch problem</button>
+                </div>
+            </form>
+            {% if bundle %}
+                <p class="small text-muted mt-2 mb-0">
+                    {% if from_cache %}Showing the copy cached in Redis (fetched {{ bundle.fetched_at|slice:":19" }} UTC). Click "Fetch problem" to re-download.
+                    {% else %}Freshly fetched from Polygon.{% endif %}
+                </p>
+            {% endif %}
+        </div>
+    </div>
+
+{% if bundle %}
+    <!-- STEP 2: Review -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num done">2</span><strong>Review: {{ bundle.title }}</strong>
+            <span class="text-muted small">(Polygon ID {{ bundle.polygon_id }})</span></div>
+        <div class="card-body">
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <table class="table table-sm mb-0">
+                        <tr><th>Time limit</th><td>{{ bundle.time_limit }} ms</td></tr>
+                        <tr><th>Memory limit</th><td>{{ bundle.memory_limit }} MB</td></tr>
+                        <tr><th>Checker</th><td>{{ bundle.checker_type }}{% if bundle.custom_checker %} ({{ bundle.custom_checker }}){% endif %}</td></tr>
+                        <tr><th>Statement source</th><td>{% if bundle.statement_source == "package" %}Polygon package (problem.html){% else %}Statements API{% endif %}</td></tr>
+                    </table>
+                </div>
+                <div class="col-md-6">
+                    <table class="table table-sm mb-0">
+                        <tr><th>Total tests</th><td>{{ tests|length }}</td></tr>
+                        <tr><th>Sample tests</th><td>{{ bundle.sample_count }}
+                            {% if bundle.sample_count >= 3 %}<span class="badge text-bg-success">&ge; 3</span>{% else %}<span class="badge text-bg-warning">assignment needs &ge; 3</span>{% endif %}</td></tr>
+                        <tr><th>Regular tests</th><td>{{ bundle.regular_count }}
+                            {% if bundle.regular_count >= 10 %}<span class="badge text-bg-success">&ge; 10</span>{% else %}<span class="badge text-bg-warning">assignment needs &ge; 10</span>{% endif %}</td></tr>
+                        <tr><th>Reference solution</th><td>{% if bundle.solution %}{{ bundle.solution.name }} <span class="text-muted">({{ bundle.solution.language }})</span>{% else %}<span class="text-danger">not found</span>{% endif %}</td></tr>
+                    </table>
+                </div>
+            </div>
+
+            <h5>Problem statement</h5>
+            <div class="statement border rounded p-3 bg-white mb-3">{% if bundle.problem_statement %}{{ bundle.problem_statement|safe }}{% else %}<em class="text-muted">Empty on Polygon.</em>{% endif %}</div>
+            <div class="row g-3 mb-3">
+                <div class="col-md-6"><h5>Input format</h5>
+                    <div class="statement border rounded p-3 bg-white">{% if bundle.input_format %}{{ bundle.input_format|safe }}{% else %}<em class="text-muted">Empty.</em>{% endif %}</div></div>
+                <div class="col-md-6"><h5>Output format</h5>
+                    <div class="statement border rounded p-3 bg-white">{% if bundle.output_format %}{{ bundle.output_format|safe }}{% else %}<em class="text-muted">Empty.</em>{% endif %}</div></div>
+            </div>
+            {% if bundle.notes %}<h5>Notes</h5><div class="statement border rounded p-3 bg-white mb-3">{{ bundle.notes|safe }}</div>{% endif %}
+
+            <h5 class="mt-4">Sample tests <small class="text-muted">(shown to students in the statement)</small></h5>
+            <div class="row g-3 mb-3">
+            {% for t in tests %}{% if t.is_sample %}
+                <div class="col-md-6">
+                    <div class="small fw-semibold mb-1">Sample (test #{{ t.index }})</div>
+                    <div class="row g-2">
+                        <div class="col-6"><div class="small text-muted">Input</div><pre class="io">{{ t.input_preview }}{% if t.input_more %}&hellip;{% endif %}</pre></div>
+                        <div class="col-6"><div class="small text-muted">Expected output</div><pre class="io">{{ t.output_preview }}{% if t.output_more %}&hellip;{% endif %}</pre></div>
+                    </div>
+                </div>
+            {% endif %}{% empty %}<p class="text-muted">No tests.</p>{% endfor %}
+            </div>
+
+            <h5 class="mt-4">All test cases ({{ tests|length }})</h5>
+            <p class="step-hint">Each test is an <em>input</em> file and the <em>expected output</em> that Polygon produced by running the reference solution on it.</p>
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle test-table bg-white">
+                    <thead class="table-light"><tr><th>#</th><th>Type</th><th>Input (preview)</th><th>Expected output (preview)</th><th>Description</th><th></th></tr></thead>
+                    <tbody>
+                    {% for t in tests %}
+                        <tr>
+                            <td class="fw-semibold">{{ t.index }}</td>
+                            <td>{% if t.is_sample %}<span class="badge text-bg-info">sample</span>{% else %}<span class="badge text-bg-secondary">regular</span>{% endif %}
+                                <div class="small text-muted">{% if t.manual %}manual{% else %}generated{% endif %}</div></td>
+                            <td><code>{{ t.input_preview }}{% if t.input_more %}&hellip;{% endif %}</code><div class="small text-muted">{{ t.input_size }} bytes</div></td>
+                            <td><code>{{ t.output_preview }}{% if t.output_more %}&hellip;{% endif %}</code><div class="small text-muted">{{ t.output_size }} bytes</div></td>
+                            <td class="small">{{ t.description|default:"-" }}</td>
+                            <td><button type="button" class="btn btn-outline-secondary btn-sm js-view-test" data-test="{{ t.index }}">View</button></td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <h5 class="mt-4 d-flex justify-content-between align-items-center">
+                <span>Reference solution <small class="text-muted">(source code, not a test output)</small></span>
+                {% if bundle.solution %}<button type="button" class="btn btn-outline-secondary btn-sm" id="copySolution">Copy</button>{% endif %}
+            </h5>
+            {% if bundle.solution %}
+                <pre class="io" id="solutionCode" style="max-height:420px">{{ bundle.solution.source }}</pre>
+            {% else %}
+                <div class="alert alert-warning mb-0">No reference solution was found on Polygon. Add one and mark it as "Main correct".</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- STEP 3: Migrate problem -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num {% if db_problem %}done{% endif %}">3</span><strong>Save the problem to PostgreSQL</strong></div>
+        <div class="card-body">
+            <p class="step-hint">Pick a difficulty and at least {{ min_tags }} tags. This creates (or updates) one row in the <code>Problem</code> table,
+                links the tags, stores the reference solution, and saves the sample tests in <code>SampleTestCase</code>.</p>
+            <form method="post" id="migrateProblemForm" class="js-busy" data-busy="Saving the problem to the database...">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="migrate_problem">
+                <input type="hidden" name="problem_id" value="{{ bundle.polygon_id }}">
+                <div class="row g-3">
+                    <div class="col-md-3">
+                        <label class="form-label" for="difficulty">Difficulty</label>
+                        <select class="form-select" id="difficulty" name="difficulty" required>
+                            <option value="">Select...</option>
+                            {% for value, label in difficulty_choices %}
+                                <option value="{{ value }}" {% if difficulty == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-9">
+                        <label class="form-label" for="tagInput">Tags (at least {{ min_tags }})</label>
+                        <div class="input-group">
+                            <input type="text" class="form-control" id="tagInput" list="tagOptions" maxlength="100"
+                                   placeholder="Type a tag (e.g. math, implementation) and press Enter">
+                            <button class="btn btn-outline-primary" type="button" id="addTag">Add</button>
+                        </div>
+                        <datalist id="tagOptions">{% for t in all_tags %}<option value="{{ t }}">{% endfor %}</datalist>
+                        <div id="tagChips" class="mt-2"></div>
+                        <div id="tagHidden"></div>
+                        <div class="invalid-feedback d-block" id="tagError"></div>
+                    </div>
+                </div>
+                <button class="btn btn-warning mt-3" type="submit">{% if db_problem %}Update problem in database{% else %}Migrate problem to database{% endif %}</button>
+            </form>
+            {% if db_problem %}
+                <div class="mt-3 small">
+                    <span class="badge text-bg-success">In database</span>
+                    Problem <strong>#{{ db_problem.pk }}</strong> &middot; slug <code>{{ db_problem.slug }}</code> &middot;
+                    {{ db_problem.get_difficulty_display }} &middot; tags: {{ selected_tags|join:", "|default:"none" }}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- STEP 4: Migrate test cases to DB -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num {% if not db_problem %}locked{% elif db_test_count %}done{% endif %}">4</span><strong>Save test cases to PostgreSQL</strong></div>
+        <div class="card-body">
+            <p class="step-hint">Writes one <code>ProblemTestCase</code> row per test (number, sample flag, description, and a short preview of the input/output).
+                Re-running replaces the rows, so tests deleted on Polygon disappear here too.</p>
+            <form method="post" class="js-busy" data-busy="Saving test cases to the database...">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="migrate_tests">
+                <input type="hidden" name="problem_id" value="{{ bundle.polygon_id }}">
+                <button class="btn btn-success" type="submit" {% if not db_problem %}disabled{% endif %}>Migrate test cases to database</button>
+                {% if not db_problem %}<span class="small text-muted ms-2">Complete step 3 first.</span>{% endif %}
+            </form>
+            {% if db_problem %}
+                <div class="mt-3 small">
+                    {% if db_test_count %}<span class="badge text-bg-success">{{ db_test_count }} rows</span> in ProblemTestCase for problem #{{ db_problem.pk }}
+                        {% if db_problem.test_cases_migrated_at %}&middot; last saved {{ db_problem.test_cases_migrated_at|date:"Y-m-d H:i" }} UTC{% endif %}
+                    {% else %}<span class="badge text-bg-secondary">No test cases in the database yet</span>{% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- STEP 5: Upload to storage -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num {% if not db_problem %}locked{% elif db_problem.storage_uploaded_at %}done{% endif %}">5</span><strong>Upload test files to cloud storage</strong></div>
+        <div class="card-body">
+            <p class="step-hint">Uploads the <em>full</em> files: input as <code>test_cases/{{ db_problem.pk|default:"&lt;problem_id&gt;" }}/&lt;n&gt;</code>
+                and expected output as <code>test_cases/{{ db_problem.pk|default:"&lt;problem_id&gt;" }}/&lt;n&gt;.a</code>, where
+                <code>&lt;problem_id&gt;</code> is the database problem ID. Provider: <strong>{{ status.storage.detail }}</strong>.</p>
+            <form method="post" class="js-busy" data-busy="Uploading test files to cloud storage and verifying them...">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="upload_storage">
+                <input type="hidden" name="problem_id" value="{{ bundle.polygon_id }}">
+                <button class="btn btn-primary" type="submit" {% if not db_problem %}disabled{% endif %}>Upload test cases to storage</button>
+                {% if not db_problem %}<span class="small text-muted ms-2">Complete step 3 first.</span>{% endif %}
+            </form>
+            {% if upload_report %}
+                <div class="mt-3 small">
+                    <strong>Upload result:</strong> {{ upload_report.uploaded_tests|length }} / {{ upload_report.expected }} tests uploaded
+                    {% if upload_report.failed_tests %}<span class="badge text-bg-danger">{{ upload_report.failed_tests|length }} failed</span>{% endif %}
+                    {% if upload_report.stale_deleted %}&middot; removed {{ upload_report.stale_deleted|length }} old file(s) that no longer belong to this problem{% endif %}
+                    {% if upload_report.checker_file %}&middot; custom checker uploaded as <code>{{ upload_report.checker_file }}</code>{% endif %}
+                </div>
+            {% elif db_problem.storage_uploaded_at %}
+                <div class="mt-3 small"><span class="badge text-bg-success">Uploaded</span>
+                    {{ db_problem.storage_file_count }} files to {{ db_problem.storage_provider }} on {{ db_problem.storage_uploaded_at|date:"Y-m-d H:i" }} UTC</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- STEP 6: Verify -->
+    <div class="card step-card">
+        <div class="card-header"><span class="step-num {% if not db_problem %}locked{% elif verification.complete %}done{% endif %}">6</span><strong>Verify the files in storage</strong></div>
+        <div class="card-body">
+            <p class="step-hint">Lists what is actually in storage (read back from the provider, not from the database) and checks every test has both files.</p>
+            <div class="d-flex flex-wrap gap-2 align-items-end">
+                <form method="post" class="js-busy" data-busy="Listing files in storage...">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="verify_storage">
+                    <input type="hidden" name="problem_id" value="{{ bundle.polygon_id }}">
+                    <button class="btn btn-outline-primary" type="submit" {% if not db_problem %}disabled{% endif %}>List &amp; verify files</button>
+                </form>
+                <form method="post" class="js-busy d-flex gap-2 align-items-end" data-busy="Downloading the file pair from storage...">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="view_pair">
+                    <input type="hidden" name="problem_id" value="{{ bundle.polygon_id }}">
+                    <div>
+                        <label class="form-label small mb-1" for="pairNumber">Open test #</label>
+                        <select class="form-select form-select-sm" id="pairNumber" name="test_number">
+                            {% for t in tests %}<option value="{{ t.index }}" {% if pair.test_number == t.index %}selected{% endif %}>{{ t.index }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <button class="btn btn-outline-secondary btn-sm" type="submit" {% if not db_problem %}disabled{% endif %}>Open input/output from storage</button>
+                </form>
+            </div>
+
+            {% if verification %}
+                <div class="mt-3">
+                    <div class="small mb-2">
+                        {% if verification.complete %}<span class="badge text-bg-success">Complete</span>{% else %}<span class="badge text-bg-warning">Incomplete</span>{% endif %}
+                        <code>{{ verification.prefix }}</code> contains {{ verification.files|length }} file(s);
+                        expected {{ verification.expected_tests }} pairs ({% widthratio verification.expected_tests 1 2 %} files).
+                    </div>
+                    <div class="file-list border rounded bg-white">
+                        <table class="table table-sm mb-0">
+                            <thead class="table-light"><tr><th>Path</th><th>Kind</th><th class="text-end">Size</th></tr></thead>
+                            <tbody>
+                            {% for f in verification.files %}
+                                <tr><td><code>{{ f.path }}</code></td>
+                                    <td class="small">{% if f.path|slice:"-2:" == ".a" %}expected output{% elif "checker" in f.path %}checker{% else %}input{% endif %}</td>
+                                    <td class="text-end small">{{ f.size }} B</td></tr>
+                            {% empty %}<tr><td colspan="3" class="text-muted">No files found under this prefix.</td></tr>{% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            {% endif %}
+
+            {% if pair %}
+                <div class="row g-3 mt-1">
+                    <div class="col-md-6"><div class="small mb-1"><code>{{ pair.input_path }}</code> (input)</div>
+                        <pre class="io">{{ pair.input }}{% if pair.input_truncated %}
+&hellip; (truncated){% endif %}</pre></div>
+                    <div class="col-md-6"><div class="small mb-1"><code>{{ pair.output_path }}</code> (expected output)</div>
+                        <pre class="io">{{ pair.output }}{% if pair.output_truncated %}
+&hellip; (truncated){% endif %}</pre></div>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+{% endif %}
+</div>
+
+<!-- Full test content modal -->
+<div class="modal fade" id="testModal" tabindex="-1" aria-labelledby="testModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header"><h5 class="modal-title" id="testModalTitle">Test</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-6"><div class="small text-muted">Input</div><pre class="io" id="modalInput" style="max-height:60vh"></pre></div>
+                    <div class="col-md-6"><div class="small text-muted">Expected output</div><pre class="io" id="modalOutput" style="max-height:60vh"></pre></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{{ modal_data|json_script:"modal-data" }}
+{{ selected_tags|json_script:"selected-tags" }}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+window.MathJax = { tex: { inlineMath: [['$$$', '$$$'], ['$', '$']], displayMath: [['$$$$$$', '$$$$$$']] },
+                   options: { ignoreHtmlClass: 'tex2jax_ignore|io' } };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js" async></script>
+<script>
+(function () {
+    // Loading overlay + double-submit protection
+    var overlay = document.getElementById('loadingOverlay');
+    document.querySelectorAll('form.js-busy').forEach(function (form) {
+        form.addEventListener('submit', function (e) {
+            // Run after other submit handlers so client-side validation can cancel first.
+            setTimeout(function () {
+                if (e.defaultPrevented) return;
+                document.getElementById('loadingText').textContent = form.dataset.busy || 'Working...';
+                overlay.style.display = 'flex';
+                document.querySelectorAll('button[type=submit]').forEach(function (b) { b.disabled = true; });
+            }, 0);
+        });
+    });
+    window.addEventListener('pageshow', function () { overlay.style.display = 'none'; });
+
+    // Full test viewer
+    var modalData = JSON.parse(document.getElementById('modal-data').textContent || 'null') || {};
+    document.querySelectorAll('.js-view-test').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var t = modalData[btn.dataset.test] || {input: '', output: ''};
+            document.getElementById('testModalTitle').textContent = 'Test #' + btn.dataset.test;
+            document.getElementById('modalInput').textContent = t.input;
+            document.getElementById('modalOutput').textContent = t.output;
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('testModal')).show();
+        });
+    });
+
+    // Copy reference solution
+    var copyBtn = document.getElementById('copySolution');
+    if (copyBtn) copyBtn.addEventListener('click', function () {
+        navigator.clipboard.writeText(document.getElementById('solutionCode').textContent).then(function () {
+            copyBtn.textContent = 'Copied'; setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1500);
+        });
+    });
+
+    // Tags widget (DOM-built, no innerHTML with user text)
+    var form = document.getElementById('migrateProblemForm');
+    if (!form) return;
+    var minTags = {{ min_tags }};
+    var tags = JSON.parse(document.getElementById('selected-tags').textContent || '[]');
+    var input = document.getElementById('tagInput'), chips = document.getElementById('tagChips'),
+        hidden = document.getElementById('tagHidden'), err = document.getElementById('tagError');
+
+    function render() {
+        chips.replaceChildren(); hidden.replaceChildren();
+        if (!tags.length) { var none = document.createElement('span'); none.className = 'small text-muted'; none.textContent = 'No tags yet'; chips.appendChild(none); }
+        tags.forEach(function (t, i) {
+            var chip = document.createElement('span'); chip.className = 'tag-chip'; chip.textContent = t;
+            var x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + t); x.textContent = '×';
+            x.addEventListener('click', function () { tags.splice(i, 1); render(); });
+            chip.appendChild(x); chips.appendChild(chip);
+            var h = document.createElement('input'); h.type = 'hidden'; h.name = 'tags'; h.value = t; hidden.appendChild(h);
+        });
+    }
+    function add() {
+        var v = input.value.trim().replace(/\s+/g, ' ');
+        if (!v) return;
+        if (!tags.some(function (t) { return t.toLowerCase() === v.toLowerCase(); })) tags.push(v);
+        input.value = ''; err.textContent = ''; render();
+    }
+    document.getElementById('addTag').addEventListener('click', add);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    form.addEventListener('submit', function (e) {
+        if (input.value.trim()) add();
+        if (tags.length < minTags) {
+            e.preventDefault();
+            err.textContent = 'Please add at least ' + minTags + ' tags.';
+            input.focus();
+        }
+    });
+    render();
+})();
+</script>
+</body>
+</html>

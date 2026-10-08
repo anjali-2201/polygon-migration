@@ -1,0 +1,17 @@
+# Runtime dependencies (Python 3.10+). Install with: pip install -r requirements.txt
+Django==5.2.3
+asgiref==3.8.1
+sqlparse==0.5.3
+tzdata==2025.2
+python-dotenv==1.1.0
+psycopg2-binary==2.9.10
+redis==6.2.0
+requests==2.32.4
+lxml==5.4.0
+beautifulsoup4==4.13.4
+
+# Storage providers (only the one selected by STORAGE_PROVIDER is used)
+azure-storage-blob==12.25.1
+azure-identity==1.23.0
+azure-core==1.34.0
+boto3>=1.34,<2
